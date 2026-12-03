@@ -276,9 +276,16 @@ def wrap_text(text, max_width):
     return lines
 
 
-def draw_text(canvas, lines, x0, y0):
-    """Draw wrapped lines onto the canvas (list of RGB rows)."""
+def draw_text(canvas, lines, x0, y0, width):
+    """Draw wrapped lines onto the canvas (list of RGB rows).
+
+    Each line is centred horizontally in the [x0, x0 + width) band, so
+    the caption bar reads as a deliberate centred caption instead of
+    a ragged left-aligned block with a short last line.
+    """
     for li, line in enumerate(lines):
+        line_w = len(line) * ADVANCE - 4  # no trailing gap after last char
+        x_line = x0 + (width - line_w) // 2
         y_base = y0 + li * LINE_HEIGHT
         for ci, ch in enumerate(line):
             glyph = FONT.get(ch)
@@ -292,7 +299,7 @@ def draw_text(canvas, lines, x0, y0):
                             yy = y_base + gy * SCALE + dy
                             row = canvas[yy]
                             for dx in range(SCALE):
-                                row[x0 + ci * ADVANCE + gx * SCALE + dx] = CAPTION_FG
+                                row[x_line + ci * ADVANCE + gx * SCALE + dx] = CAPTION_FG
 
 
 # ---------------------------------------------------------------- composition
@@ -351,6 +358,7 @@ def main():
         lines,
         TEXT_PAD_X,
         caption_y + (caption_h - text_h) // 2,
+        WIDTH - 2 * TEXT_PAD_X,
     )
 
     out_dir = Path(os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output")

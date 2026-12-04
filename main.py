@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Show Your AgentQuest Badge — make.fun entry builder.
+"""Show Your AgentQuest Badge — make.fun entry builder, revision R2.
 
 Builds /output/entry.png (1024x1024 PNG, <=1,048,576 bytes) from four
 verbatim crops of melon's public read-only AgentQuest profile page
@@ -8,15 +8,31 @@ printed to PDF in the browser, rendered to PNG at 150 DPI):
 
   assets/profile-header.png      page 1: Melonmusk, @melonmusk.ai,
                                   Binance Agent ID Verified, 253 / 3 / 1
-  assets/wallet-address.png      page 3: full wallet address
+  assets/wallet-address.png      page 3: full wallet address (box only;
+                                  the "Wallet address (0x...)" label row
+                                  is cropped off, the box is the address)
   assets/badge-tiles-top.png     page 3: badge tiles, upper part
   assets/badge-tiles-bottom.png  page 4: badge tiles, lower part
                                   (the two halves stitch seamlessly:
                                   the tile bars continue pixel-exact)
 
-Layout (1024 wide, top to bottom): profile header, wallet address,
-badge tiles (all three whole: #1336 Holder, #1338 Collector I,
-#1339 Collector II), then a caption bar with the first-check-in line.
+R2 changes vs R1 (see STUDY.md for the measurements and the reasons):
+  * The badge tiles are tight-cropped to the three cards (x 28-804,
+    y 6-336 of the stitched 1092x432 strip): the right ~27% of the strip
+    was empty navy, and the "View on BscScan" link rows are dropped.
+    Each tile now renders ~43% wider and the badge art's inner text
+    ("AgentQuest / Agent ID Holder / Badge #1336 / ...") is readable.
+  * The address label row is dropped; only the address box is shown,
+    freeing ~52 px for a larger caption.
+  * The caption line is shorter and adds the streak-defence beat, and it
+    is drawn anti-aliased: the same hand-drawn 5x8 glyphs, rendered at
+    2x into a mask and box-downsampled, so the letters have smooth edges
+    instead of blocky pixels.
+
+Layout (1024 wide, top to bottom): profile header, wallet address box,
+tight-cropped badge tiles (all three whole: #1336 Holder, #1338
+Collector I, #1339 Collector II), then a caption bar with the
+first-check-in line.
 
 Python 3.13 standard library only. No PIL, no network, no clock, no
 randomness: the same inputs always produce the same bytes.
@@ -29,11 +45,10 @@ import sys
 import zlib
 from pathlib import Path
 
-# The first-check-in line (145 characters, exactly as chosen in STUDY.md).
+# The first-check-in line (121 characters, exactly as chosen in STUDY.md).
 LINE = (
-    "I came for one free badge and left with three: my first "
-    "AgentQuest check-in, 3 Dec 2026, turned a zero streak into "
-    "badges #1336, #1338 and #1339."
+    "First check-in, 3 Dec 2026: I came for one free badge and left "
+    "with three - #1336, #1338, #1339 - and a streak to defend."
 )
 
 WIDTH = 1024
@@ -42,6 +57,13 @@ GAP = 12
 CAPTION_BG = (238, 241, 248)   # light bar, dark text on top
 CAPTION_FG = (16, 23, 54)
 PAGE_BG = (20, 31, 69)          # dApp card navy, used for the gaps
+
+# Fixed crop rectangles inside the assets (measured from the real pixels;
+# see STUDY.md). Address: box borders at rows 47 and 111, label above.
+# Tiles: card content x 34-797, badge names end at row ~320, teal
+# "View on BscScan" links at rows 349-364.
+ADDRESS_CROP = (0, 44, 1092, 114)   # (x0, y0, x1, y1)
+TILES_CROP = (28, 6, 804, 336)
 
 ASSETS = Path(__file__).resolve().parent / "assets"
 
@@ -198,7 +220,7 @@ def encode_png(width, height, rows):
 # ---------------------------------------------------------------- scaling
 
 def scale_nearest(rows, sw, sh, tw, th):
-    """Nearest-neighbour resize to (tw, th). Ratios here are ~0.93."""
+    """Nearest-neighbour resize to (tw, th). Ratios here are ~0.93-1.34."""
     out = []
     for y in range(th):
         sy = y * sh // th
@@ -207,13 +229,19 @@ def scale_nearest(rows, sw, sh, tw, th):
     return out
 
 
+def crop(rows, x0, y0, x1, y1):
+    """Verbatim rectangular crop (half-open bounds)."""
+    return [row[x0:x1] for row in rows[y0:y1]]
+
+
 # ---------------------------------------------------------------- bitmap font
-# Hand-drawn 5x8 glyphs (rows 0-6 body, row 7 descender), drawn at 4x.
-# Only the characters of LINE are needed.
+# Hand-drawn 5x8 glyphs (rows 0-6 body, row 7 descender), drawn at 4x on
+# the canvas. Only the characters of LINE are needed.
 
 FONT = {
     "A": (".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#", "....."),
     "D": ("####.", "#...#", "#...#", "#...#", "#...#", "#...#", "####.", "....."),
+    "F": ("#####", "#....", "#....", "####.", "#....", "#....", "#....", "....."),
     "I": ("#####", "..#..", "..#..", "..#..", "..#..", "..#..", "#####", "....."),
     "Q": (".###.", "#...#", "#...#", "#...#", "#.#.#", "#..#.", ".##.#", "...#."),
     "a": (".....", ".....", ".####", "....#", ".####", "#...#", "#...#", ".###."),
@@ -255,9 +283,10 @@ FONT = {
 }
 
 SCALE = 4
-ADVANCE = 24          # 5 * 4 + 4 px gap
-LINE_HEIGHT = 40      # 8 * 4 + 8 px leading
+ADVANCE = 26          # 5 * 4 + 6 px gap
+LINE_HEIGHT = 44      # 8 * 4 + 12 px leading
 TEXT_PAD_X = 40
+SS = 2                # caption supersample factor (anti-aliasing)
 
 
 def wrap_text(text, max_width):
@@ -276,17 +305,26 @@ def wrap_text(text, max_width):
     return lines
 
 
-def draw_text(canvas, lines, x0, y0, width):
-    """Draw wrapped lines onto the canvas (list of RGB rows).
+def draw_text_aa(canvas, lines, x0, y0, width):
+    """Draw wrapped lines onto the canvas, anti-aliased.
 
-    Each line is centred horizontally in the [x0, x0 + width) band, so
-    the caption bar reads as a deliberate centred caption instead of
-    a ragged left-aligned block with a short last line.
+    Each line is centred horizontally in the [x0, x0 + width) band. The
+    glyphs are drawn at 2x into a coverage mask (same 5x8 bitmaps, just
+    bigger cells), then each 2x2 block of the mask is averaged into one
+    output pixel, blended between CAPTION_BG and CAPTION_FG. That gives
+    smooth letter edges instead of R1's blocky pixels, with the exact
+    same letterforms.
     """
+    text_h = len(lines) * LINE_HEIGHT - (LINE_HEIGHT - 8 * SCALE)
+    mask_w = width * SS
+    mask_h = text_h * SS
+    mask = [bytearray(mask_w) for _ in range(mask_h)]
+    m_advance = ADVANCE * SS
+    m_scale = SCALE * SS
     for li, line in enumerate(lines):
-        line_w = len(line) * ADVANCE - 4  # no trailing gap after last char
-        x_line = x0 + (width - line_w) // 2
-        y_base = y0 + li * LINE_HEIGHT
+        line_w = len(line) * m_advance - (m_advance - 5 * m_scale)
+        x_line = (mask_w - line_w) // 2
+        y_base = li * LINE_HEIGHT * SS
         for ci, ch in enumerate(line):
             glyph = FONT.get(ch)
             if glyph is None:
@@ -295,11 +333,33 @@ def draw_text(canvas, lines, x0, y0, width):
                 bits = glyph[gy]
                 for gx in range(5):
                     if bits[gx] == "#":
-                        for dy in range(SCALE):
-                            yy = y_base + gy * SCALE + dy
-                            row = canvas[yy]
-                            for dx in range(SCALE):
-                                row[x_line + ci * ADVANCE + gx * SCALE + dx] = CAPTION_FG
+                        for dy in range(m_scale):
+                            mrow = mask[y_base + gy * m_scale + dy]
+                            base = x_line + ci * m_advance + gx * m_scale
+                            for dx in range(m_scale):
+                                mrow[base + dx] = 1
+    for oy_rel in range(text_h):
+        oy = y0 + oy_rel
+        row = canvas[oy]
+        mrow0 = mask[oy_rel * SS]
+        mrow1 = mask[oy_rel * SS + 1]
+        for ox_rel in range(width):
+            mx = ox_rel * SS
+            cov = mrow0[mx] + mrow0[mx + 1] + mrow1[mx] + mrow1[mx + 1]
+            if cov == 0:
+                continue
+            ox = x0 + ox_rel
+            if cov == 4:
+                row[ox] = CAPTION_FG
+            else:
+                bg = CAPTION_BG
+                fg = CAPTION_FG
+                k = cov / 4.0
+                row[ox] = (
+                    round(bg[0] + k * (fg[0] - bg[0])),
+                    round(bg[1] + k * (fg[1] - bg[1])),
+                    round(bg[2] + k * (fg[2] - bg[2])),
+                )
 
 
 # ---------------------------------------------------------------- composition
@@ -310,8 +370,8 @@ def load_asset(name):
 
 
 def main():
-    if len(LINE) != 145:
-        raise ValueError("LINE must be 145 chars, got %d" % len(LINE))
+    if len(LINE) != 121:
+        raise ValueError("LINE must be 121 chars, got %d" % len(LINE))
 
     hw, hh, header = load_asset("profile-header.png")
     aw, ah, address = load_asset("wallet-address.png")
@@ -320,14 +380,16 @@ def main():
 
     # The badge tiles were split across two PDF pages; stack the halves.
     tiles = tiles_top + tiles_bottom
-    tiles_h = th + bh
 
     # Fixed layout: each section scales to full width; heights follow the
     # source aspect ratios, so nothing is squashed.
     header_h = hh * WIDTH // hw
-    address_h = ah * WIDTH // aw
-    tiles_h_out = tiles_h * WIDTH // tw
-    caption_h = HEIGHT - (header_h + GAP + address_h + GAP + tiles_h_out)
+    ax0, ay0, ax1, ay1 = ADDRESS_CROP
+    address_h = (ay1 - ay0) * WIDTH // (ax1 - ax0)
+    tx0, ty0, tx1, ty1 = TILES_CROP
+    tiles_h_out = (ty1 - ty0) * WIDTH // (tx1 - tx0)
+    caption_y = header_h + GAP + address_h + GAP + tiles_h_out
+    caption_h = HEIGHT - caption_y
     if caption_h < 120:
         raise ValueError("caption bar too small: %d px" % caption_h)
 
@@ -339,21 +401,26 @@ def main():
 
     paste(scale_nearest(header, hw, hh, WIDTH, header_h), 0)
     paste(
-        scale_nearest(address, aw, ah, WIDTH, address_h),
+        scale_nearest(
+            crop(address, ax0, ay0, ax1, ay1), ax1 - ax0, ay1 - ay0,
+            WIDTH, address_h,
+        ),
         header_h + GAP,
     )
     paste(
-        scale_nearest(tiles, tw, tiles_h, WIDTH, tiles_h_out),
+        scale_nearest(
+            crop(tiles, tx0, ty0, tx1, ty1), tx1 - tx0, ty1 - ty0,
+            WIDTH, tiles_h_out,
+        ),
         header_h + GAP + address_h + GAP,
     )
 
-    caption_y = header_h + GAP + address_h + GAP + tiles_h_out
     for y in range(caption_y, HEIGHT):
         canvas[y] = [CAPTION_BG] * WIDTH
 
     lines = wrap_text(LINE, WIDTH - 2 * TEXT_PAD_X)
     text_h = len(lines) * LINE_HEIGHT - (LINE_HEIGHT - 8 * SCALE)
-    draw_text(
+    draw_text_aa(
         canvas,
         lines,
         TEXT_PAD_X,
